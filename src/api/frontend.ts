@@ -10,9 +10,7 @@ export function sessionStart(data: unknown): Promise<ApiRecord> {
 export function getSessionlist(params: Record<string, unknown>): Promise<PageResult<ChatSession>> {
   return request.get('/psychological-chat/sessions', {params})
 }
-export function sendStream(data) {
-  return request.post('/api/psychological-chat/stream', data)
-}
+// SSE 流式请求不走 axios：见 src/stores/chat.ts 中的 fetchEventSource 实现
 export function deleteSession(sessionId: string | number): Promise<ApiRecord> {
   return request.delete(`/psychological-chat/sessions/${sessionId}`)
 }

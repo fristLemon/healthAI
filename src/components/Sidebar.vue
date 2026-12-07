@@ -1,24 +1,28 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRouter, useRoute } from 'vue-router'
 import { useAdminStore } from '@/stores/admin'
+import { usePermissionStore } from '@/stores/permission'
+
 const adminStore = useAdminStore()
+const permissionStore = usePermissionStore()
 const router = useRouter()
-console.log('router---', router);
+const route = useRoute()
 
 const sidebarlogo = new URL('@/assets/images/机器人.png', import.meta.url).href
 const isOpen = computed(() => adminStore.isOpen)
-const handleMenu = (key) => {
-  console.log(key)
-  const currouter = router.options.routes[0].path;
-  router.push(`${currouter}/${key.index}`)
+/** 菜单来自权限树生成的动态路由，而非 router.options（addRoute 不会写入 options） */
+const menus = computed(() => permissionStore.menus)
+
+const handleMenu = (key: { index: string }) => {
+  router.push(`/back/${key.index}`)
 }
 </script>
 
 <template>
   <el-aside :width="isOpen ? '64px' : '264px'">
     <el-menu
-      default-active="dashboard"
+      :default-active="String(route.name || '')"
       class="menu-style"
       :collapse="isOpen"
       :collapse-transition="false"
@@ -30,11 +34,11 @@ const handleMenu = (key) => {
           <p>管理后台</p>
         </div>
       </div>
-      <el-menu-item v-for="item in router.options.routes[0].children" :key="item.name"
-      @click="handleMenu"
-      :index="String(item.name)">
-        <el-icon><component :is="item.meta.icon" /></el-icon>
-        <span>{{ item.meta.title }}</span>
+      <el-menu-item v-for="item in menus" :key="String(item.name)"
+        @click="handleMenu"
+        :index="String(item.name)">
+        <el-icon><component :is="item.meta?.icon" /></el-icon>
+        <span>{{ item.meta?.title }}</span>
       </el-menu-item>
     </el-menu>
   </el-aside>

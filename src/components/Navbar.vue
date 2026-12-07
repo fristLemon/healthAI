@@ -32,12 +32,12 @@ import { useAdminStore } from '@/stores/admin'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { getLogout } from '@/api/admin'
+import { resetPermissionRoutes } from '@/router'
 const route = useRoute()
 const router = useRouter()
-
 const adminStore = useAdminStore()
-const handleCommand = (command) => {
-  console.log(command)
+
+const handleCommand = (command: string) => {
   if(command === 'logout'){
     ElMessageBox.confirm('确定退出登录吗？', '提示', {
       confirmButtonText: '确定',
@@ -47,7 +47,9 @@ const handleCommand = (command) => {
       getLogout().then(()=>{
         ElMessage.success('退出登录成功')
         localStorage.removeItem('token')
+        localStorage.removeItem('refreshToken')
         localStorage.removeItem('userInfo')
+        resetPermissionRoutes()
         router.push('/auth/login')
       })
     })
@@ -70,6 +72,7 @@ const toggleOpen = () => {
   box-shadow: 0 1px 4px rgba(0, 21, 41, 0.1);
 }
 .flex-box {
+  height: 100%;
   display: flex;
   align-items: center;
     .title{

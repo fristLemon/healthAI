@@ -57,7 +57,7 @@
       <div class="session-history">
         <h4 class="session-title">会话历史</h4>
         <div class="session-list">
-          <div v-for="session in chatMessages" :key="session.id" @click="handleSessionClick(session)" class="session-item">
+          <div v-for="session in chatStore.sessions" :key="session.id" @click="handleSessionClick(session)" class="session-item">
             <div class="session-info">
               <div class="session-title">
                 <span>{{ session.sessionTitle }}</span>
@@ -102,7 +102,7 @@
         </el-button>
       </div>
       <div class="chat-messages">
-        <div class="message-item ai-message" v-if="sessionTree.length === 0">
+        <div class="message-item ai-message" v-if="chatStore.messages.length === 0">
           <div class="message-avatar">
             <el-image style="width: 18px; height: 18px" :src="url"></el-image>
           </div>
@@ -114,7 +114,7 @@
           </div>
         </div>
         <!-- 有数据 -->
-        <div v-for="message in sessionTree" :key="message.id" class="message-item"
+        <div v-for="message in chatStore.messages" :key="message.id" class="message-item"
           :class="message.senderType === 1 ? 'user-message' : 'ai-message'"
         >
           <div class="message-avatar">
@@ -123,7 +123,7 @@
           </div>
           <div class="message-content">
             <div class="message-bubble">
-              <div v-if="message.senderType === 2 && isAiTyping && !message.content" class="typing-indicator">
+              <div v-if="message.senderType === 2 && chatStore.isStreaming && !message.content" class="typing-indicator">
                 <div class="typing-dot"></div>
                 <div class="typing-dot"></div>
                 <div class="typing-dot"></div>
@@ -136,23 +136,28 @@
               <MarkdownRenderer v-else-if="message.senderType === 2 && !message.isError" :content="message.content" :isAiMessage="true" />
               <p v-else-if="message.content" v-html="formatMarkdown(message.content)"></p>
             </div>
-            <div class="message-time">{{message.senderType === 2 && isAiTyping ? '正在输入中...' : message.createAt}}</div>
+            <div class="message-time">{{message.senderType === 2 && chatStore.isStreaming ? '正在输入中...' : message.createAt}}</div>
           </div>
          </div>
       </div>
       <div class="chat-input">
         <div class="input-container">
           <el-input v-model="inputText" placeholder="请输入您想要分享的内容" clearable
-            type="textarea" :rows="3" :disabled="isAiTyping"
+            type="textarea" :rows="3" :disabled="chatStore.isStreaming"
             @keyup.enter="handleEnter"
             class="message-input"
         ></el-input>  
         <div class="input-footer">
           <span>按Enter发送,Shift+Enter换行</span>
+          <span v-if="chatStore.firstTokenMs !== null">首字 {{ chatStore.firstTokenMs }}ms</span>
           <span>{{ inputText.length }}/500</span>
         </div>
         </div>
-        <el-button type="primary" class="send-btn" 
+        <el-button v-if="chatStore.isStreaming" type="danger" plain class="send-btn"
+          @click="stopStream" title="停止生成">
+          <el-icon><VideoPause /></el-icon>
+        </el-button>
+        <el-button v-else type="primary" class="send-btn" 
           :disabled="!inputText.trim() || inputText.length > 50" 
           @click="sendMessage"
         >
@@ -164,207 +169,58 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
-import { sessionStart, sendStream, getSessionlist, deleteSession, getSessionTree, getEmotion } from '@/api/frontend'
+import { ref, computed, onMounted } from 'vue'
+import { useChatStore } from '@/stores/chat'
 import { ElMessage } from 'element-plus'
 import MarkdownRenderer from '@/components/MarkdownRenderer.vue'
-import { fetchEventSource } from '@microsoft/fetch-event-source'
-import type { ApiRecord, ChatMessage, ChatSession, EmotionAnalysis } from '@/types'
+import type { EmotionAnalysis } from '@/types'
 
 const url = new URL('@/assets/images/robot-fill.png', import.meta.url).href
 const url01 = new URL('@/assets/images/like.png', import.meta.url).href
 const url02 = new URL('@/assets/images/users.png', import.meta.url).href
-// 对话消息
-const chatMessages = ref<ChatSession[]>([])
+const chatStore = useChatStore()
 // 输入内容
 const inputText = ref('')
-// AI助手是否在正在输入
-const isAiTyping = ref(false)
-// 对话消息树
-const sessionTree = ref<ChatMessage[]>([])
-// 当前会话对象
-const currentSession = ref<ChatSession | null>(null)
-// 创建会话
+// 创建本地临时会话
 const createNewSession = () => {
-  const newSession = {
-    sessionId: `temp_${Date.now()}`,
-    status: 'TEMP',
-    sessionTitle: `新对话`,
-  }
-  currentSession.value = newSession
+  chatStore.createLocalSession()
 }
 // 处理键盘Enter事件
-const handleEnter = (e) => {
+const handleEnter = (e: KeyboardEvent) => {
   if (e.key === 'Enter' && !e.shiftKey) {
     e.preventDefault()
+    void sendMessage()
   }
 }
-const sendMessage = () => {
-  if (inputText.value.trim() === '') return
-  if (isAiTyping.value) {
+const sendMessage = async () => {
+  const text = inputText.value.trim()
+  if (!text) return
+  if (chatStore.isStreaming) {
     ElMessage.error('请稍后，AI助手正在思考中...')
     return
   }
-  const message = inputText.value.trim();
   inputText.value = ''
-  
-  // 判断会话状态 - 新会话/历史会话
-  if (currentSession.value.status === 'TEMP') {  
-    startNewSession(message)
-  } else {
-    // 继续现有对话
-    sessionTree.value.push({
-      id: Date.now(),
-      senderType: 1,
-      content: message,
-      createAt: new Date().toISOString(),
-    })
-    startAIResponse(currentSession.value.sessionId, message)
-  }
+  await chatStore.sendMessage(text)
 }
-const startNewSession = (message) => {
-  const params: ApiRecord = {
-    initialMessage: message
-  }
-  if (currentSession.value.sessionTitle === '新对话') {
-    params.sessionTitle = `宁渡AI助手-${new Date().toLocaleString()}`
-  } else {
-    params.sessionTitle = currentSession.value.sessionTitle
-  }
-  sessionStart(params).then(res => {
-    // 后端返回的数据，转为前端会话格式
-    const sessionData = {
-      sessionId: res.sessionId,
-      status: res.status,
-      sessionTitle: params.sessionTitle,
-    }
-    // 判断有无临时会话，有的话覆盖
-    if (currentSession.value && currentSession.value.status === 'TEMP') {
-      // 更新为正式会话
-      Object.assign(currentSession.value, sessionData)
-    } else {
-      // 创建新会话
-      currentSession.value = sessionData
-    }
-    // 更新历史会话
-    getSessionPage()
-    // 添加用户消息
-    sessionTree.value.push({
-      id: Date.now(),
-      senderType: 1,
-      content: message,
-      createAt: new Date().toISOString(),
-    })
-    // 开始调流式接口
-    startAIResponse(currentSession.value.sessionId, message)
-  })
-}
-const startAIResponse = (sessionId, usermessage) => {
-  // 防止重复发送
-  if (isAiTyping.value) {
-    ElMessage.error('请稍后，AI助手正在思考中...')
-    return
-  }
-  isAiTyping.value = true
-  const aimessage = {
-    id: `ai_${Date.now()}_${Math.random().toString(36).substr(2,9)}`,
-    senderType: 2,
-    content: '',
-    createAt: new Date().toISOString(),
-  }
-  sessionTree.value.push(aimessage)
-  //调用接口
-  const abortController = new AbortController() // 中止fetch请求
-  fetchEventSource('/api/psychological-chat/stream',{
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'Token': localStorage.getItem('token'),
-      'Accept': 'text/event-stream',
-    },
-    body: JSON.stringify({
-      sessionId: sessionId,
-      userMessage: usermessage,
-    }),
-    signal: abortController.signal,
-    onopen: async (response) => {
-      if (response.headers.get('Content-Type') !== 'text/event-stream') {
-        ElMessage.error('服务器返回非流式数据！')
-      }
-    },
-    onmessage: (event) => {
-      const raw = event.data.trim()
-      if (!raw) return
-      const eventName = event.event
-      // 获取当前会话AI消息
-      const aimsg = sessionTree.value[sessionTree.value.length - 1]
-      if (eventName === 'done') {
-        isAiTyping.value = false
-        abortController.abort()
-        // 情绪花园-分析
-        getEmotionData(sessionId)
-        return
-      }
-      const datap = JSON.parse(raw)
-      const ok = String(datap.code) === '200'
-      if (ok && datap.data && datap.data.content) {
-        aimsg.content += datap.data.content
-      } else if (!ok) {
-        // 错误回复提示
-        handleError(datap.message || 'AI回复失败')
-      }
-    },
-    onerror: (error) => {
-      handleError(error || 'AI回复失败')
-      throw error
-    },
-    onclose: () => {
-      // 情绪花园-分析
-      getEmotionData(sessionId)
-    },
-  })
-}
-const handleError = (content) => {
-  // 获取当前会话AI消息
-  const aimsg = sessionTree.value[sessionTree.value.length - 1]
-  if (aimsg) {
-    aimsg.content = 'AI回复失败，请重试'
-  }
-  isAiTyping.value = false
-  ElMessage.error('AI回复失败，请重试')
+/** 中断流式输出，已接收内容保留 */
+const stopStream = () => {
+  chatStore.abort()
 }
 const getSessionPage = () => {
-  getSessionlist({
-    pageNum: 1, pageSize: 10,
-  }).then(res => {
-    chatMessages.value = res.records
-  })
+  void chatStore.loadSessions()
 }
 const handleSessionClick = (session) => {
-  getSessionTree(session.id).then(res => {
-    sessionTree.value = res
-    console.log(sessionTree.value)
-  })
-  // 情绪花园-分析
-  getEmotionData(session.id)
-  // 更新当前会话对象数据
-  const sessionData = {
-    sessionId: 'session_'+session.id,
-    status: session.status,
-    sessionTitle: session.sessionTitle,
-  }
-  currentSession.value = sessionData
+  void chatStore.selectSession(session)
 }
 const handleSessionDelete = (sessionId) => {
-  deleteSession(sessionId).then(res => {
+  chatStore.removeSession(sessionId).then(() => {
     ElMessage.success('删除成功')
-    getSessionPage()
   })
 }
-const formatMarkdown = (content) => {
+const formatMarkdown = (content: string) => {
   return content.replace(/\\n/g, '<br>')
 }
-const currentEmotion = ref<EmotionAnalysis>({
+const defaultEmotion: EmotionAnalysis = {
   primaryEmotion: '中性',
   emotionScore: 50,
   isNegative: false,
@@ -372,13 +228,14 @@ const currentEmotion = ref<EmotionAnalysis>({
   suggestion: '情绪状态稳定',
   improvementSuggestions: [],
   riskDescription: '',
-})
-const getIntensityClass = (score) => {
+}
+const currentEmotion = computed(() => chatStore.emotion || defaultEmotion)
+const getIntensityClass = (score: number) => {
   if (score >= 61) return 3
   if (score >= 31) return 2
   return 1
 }
-const getRiskText = (level) => {
+const getRiskText = (level: number) => {
   switch (level) {
     case 0:
       return '正常'
@@ -392,16 +249,13 @@ const getRiskText = (level) => {
       return '正常'
   }
 }
-// 情绪花园-分析
-const getEmotionData = (sessionId) => {
-  const id = sessionId.toString().startsWith('session_') ? sessionId : 'session_'+sessionId
-  getEmotion(id).then(res => {
-    currentEmotion.value = res
-  })
-}
 onMounted(() => {
+  chatStore.hydrate()
   getSessionPage()
-  createNewSession()
+  // 恢复了有效会话则沿用；否则新建临时会话
+  if (!chatStore.currentSessionId || String(chatStore.currentSessionId).startsWith('temp_')) {
+    chatStore.createLocalSession()
+  }
 })
 </script>
 
